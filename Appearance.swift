@@ -10,29 +10,30 @@ final class AppearanceController: NSObject, NSTextFieldDelegate {
     var labels: [Int: NSTextField] = [:]
     init(owner: ShelfController) {
         self.owner = owner
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 390, height: 540), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 390, height: 584), styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init()
         panel.title = "外观与布局"; panel.isReleasedWhenClosed = false
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 390, height: 540)); panel.contentView = content
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 390, height: 584)); panel.contentView = content
         func text(_ value: String, _ x: Double, _ y: Double, _ width: Double = 110) {
             let label = NSTextField(labelWithString: value); label.frame = NSRect(x: x, y: y, width: width, height: 22); content.addSubview(label)
         }
-        text("收纳框名称", 24, 490)
-        titleField.frame = NSRect(x: 135, y: 489, width: 230, height: 26)
+        text("收纳框名称", 24, 534)
+        titleField.frame = NSRect(x: 135, y: 533, width: 230, height: 26)
         titleField.stringValue = owner.model.title; titleField.delegate = self; content.addSubview(titleField)
-        text("背景颜色", 24, 444)
-        colorWell.frame = NSRect(x: 135, y: 442, width: 66, height: 28)
+        text("背景颜色", 24, 488)
+        colorWell.frame = NSRect(x: 135, y: 486, width: 66, height: 28)
         colorWell.color = NSColor(srgbRed: owner.model.red, green: owner.model.green, blue: owner.model.blue, alpha: 1)
         colorWell.target = self; colorWell.action = #selector(changeColor); content.addSubview(colorWell)
         let specs: [(Int, String, Double, Double, Double)] = [
             (0, "背景透明度", 0.08, 1, owner.model.opacity),
             (1, "圆角", 0, 44, owner.model.radius),
             (2, "图标大小", 28, 88, owner.model.iconSize),
-            (3, "文字大小", 10, 18, owner.model.textSize),
-            (4, "图标间距", 4, 30, owner.model.spacing)
+            (3, "文件名字号", 10, 18, owner.model.textSize),
+            (4, "图标间距", 4, 30, owner.model.spacing),
+            (5, "标题字号", 10, 20, owner.model.headerFontSize)
         ]
         for (i, name, min, max, value) in specs {
-            let y = 394 - Double(i) * 44
+            let y = 438 - Double(i) * 44
             text(name, 24, y)
             let slider = NSSlider(value: value, minValue: min, maxValue: max, target: self, action: #selector(slide(_:)))
             slider.frame = NSRect(x: 133, y: y, width: 170, height: 24); slider.tag = i; slider.isContinuous = true
@@ -65,7 +66,7 @@ final class AppearanceController: NSObject, NSTextFieldDelegate {
     }
     @objc func slide(_ slider: NSSlider) {
         owner.edit { m in
-            switch slider.tag { case 0: m.opacity = slider.doubleValue; case 1: m.radius = slider.doubleValue; case 2: m.iconSize = slider.doubleValue; case 3: m.textSize = slider.doubleValue; default: m.spacing = slider.doubleValue }
+            switch slider.tag { case 0: m.opacity = slider.doubleValue; case 1: m.radius = slider.doubleValue; case 2: m.iconSize = slider.doubleValue; case 3: m.textSize = slider.doubleValue; case 4: m.spacing = slider.doubleValue; default: m.titleSize = slider.doubleValue }
         }
         updateLabels()
     }

@@ -34,6 +34,8 @@ struct Shelf: Codable {
     var radius: Double = 22
     var iconSize: Double = 48
     var textSize: Double = 12
+    var titleSize: Double?
+    var headerFontSize: Double { min(20, max(10, titleSize ?? 12)) }
     var spacing: Double = 12
     var lightText = true
     var floating = false

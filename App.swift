@@ -14,21 +14,22 @@ final class DragHeader: NSView {
     let menuButton = NSButton()
     override init(frame: NSRect) {
         super.init(frame: frame)
-        title.font = .systemFont(ofSize: 14, weight: .semibold); title.lineBreakMode = .byTruncatingTail
+        title.font = .systemFont(ofSize: 12, weight: .regular); title.lineBreakMode = .byTruncatingTail
         detail.font = .systemFont(ofSize: 10.5, weight: .medium)
         for label in [title, detail] { label.isSelectable = false; addSubview(label) }
         for button in [collapse, menuButton] { button.isBordered = false; button.imagePosition = .imageOnly; addSubview(button) }
         collapse.target = self; collapse.action = #selector(toggle); collapse.setAccessibilityLabel("展开或收起收纳框")
-        menuButton.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "收纳框菜单")
+        menuButton.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "收纳框菜单")
         menuButton.target = self; menuButton.action = #selector(showMenu); menuButton.setAccessibilityLabel("收纳框菜单")
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layout() {
         super.layout()
-        collapse.frame = NSRect(x: 13, y: 17, width: 25, height: 25)
-        title.frame = NSRect(x: 47, y: 30, width: max(0, bounds.width - 101), height: 19)
-        detail.frame = NSRect(x: 47, y: 13, width: max(0, bounds.width - 101), height: 16)
-        menuButton.frame = NSRect(x: bounds.width - 44, y: 17, width: 27, height: 27)
+        let size = owner?.model.headerFontSize ?? 12
+        collapse.frame = NSRect(x: 9, y: (bounds.height - 22) / 2, width: 22, height: 22)
+        title.frame = NSRect(x: 38, y: (bounds.height - size - 5) / 2, width: max(0, bounds.width - 80), height: size + 5)
+        detail.frame = title.frame
+        menuButton.frame = NSRect(x: bounds.width - 33, y: (bounds.height - 22) / 2, width: 22, height: 22)
     }
     override func mouseDown(with event: NSEvent) {
         guard let owner = owner else { return }
@@ -68,8 +69,8 @@ final class ShelfBackground: NSView {
         path.lineWidth = dragHighlighted ? 2.5 : 0.8; path.stroke()
         if dragHighlighted { NSColor.controlAccentColor.withAlphaComponent(0.17).setFill(); path.fill() }
         if !m.isCollapsed {
-            NSColor.white.withAlphaComponent(0.10).setFill()
-            NSRect(x: 18, y: bounds.height - 60, width: max(0, bounds.width - 36), height: 0.5).fill()
+            NSColor.white.withAlphaComponent(0.04).setFill()
+            NSRect(x: 18, y: bounds.height - 36, width: max(0, bounds.width - 36), height: 0.5).fill()
             let grip = NSBezierPath(); grip.lineWidth = 1.3
             NSColor.white.withAlphaComponent(0.28).setStroke()
             for i in 0..<3 { let k = Double(i) * 4; grip.move(to: NSPoint(x: bounds.width - 20 + k, y: 8)); grip.line(to: NSPoint(x: bounds.width - 8, y: 20 - k)) }; grip.stroke()
@@ -203,7 +204,7 @@ final class ShelfController: NSObject, NSWindowDelegate {
         panel.isReleasedWhenClosed = false; panel.isOpaque = false; panel.backgroundColor = .clear
         panel.hasShadow = true; panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
-        panel.minSize = NSSize(width: 210, height: 60); panel.delegate = self; panel.contentView = background
+        panel.minSize = NSSize(width: 210, height: 36); panel.delegate = self; panel.contentView = background
         background.owner = self; header.owner = self; background.addSubview(header)
         scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.borderType = .noBorder
         scroll.documentView = grid; background.addSubview(scroll)
@@ -227,14 +228,16 @@ final class ShelfController: NSObject, NSWindowDelegate {
         panel.level = m.floating ? .floating : NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.desktopIconWindow)) + 1)
         panel.styleMask = m.locked || m.isCollapsed ? [.borderless, .nonactivatingPanel] : [.borderless, .resizable, .nonactivatingPanel]
         panel.title = m.title; header.title.stringValue = m.title
-        header.detail.stringValue = busy ? "正在移动本体…" : "本体收纳  ·  \(m.items.count) 项"
+        header.detail.stringValue = busy ? "正在收纳…" : ""
+        header.detail.isHidden = !busy; header.title.isHidden = busy
+        header.title.font = .systemFont(ofSize: m.headerFontSize, weight: .regular)
         header.collapse.image = NSImage(systemSymbolName: m.isCollapsed ? "chevron.right" : "chevron.down", accessibilityDescription: "展开或收起")
         let ink: NSColor = m.lightText ? .white : NSColor(white: 0.08, alpha: 1)
-        header.title.textColor = ink; header.detail.textColor = ink.withAlphaComponent(0.6)
-        header.menuButton.contentTintColor = ink.withAlphaComponent(0.85); header.collapse.contentTintColor = ink.withAlphaComponent(0.75)
-        header.frame = NSRect(x: 0, y: background.bounds.height - 60, width: background.bounds.width, height: 60); header.needsLayout = true
+        header.title.textColor = ink.withAlphaComponent(0.70); header.detail.textColor = ink.withAlphaComponent(0.6)
+        header.menuButton.contentTintColor = ink.withAlphaComponent(0.45); header.collapse.contentTintColor = ink.withAlphaComponent(0.45)
+        header.frame = NSRect(x: 0, y: background.bounds.height - 36, width: background.bounds.width, height: 36); header.needsLayout = true
         scroll.isHidden = m.isCollapsed
-        scroll.frame = NSRect(x: 12, y: 12, width: max(0, background.bounds.width - 24), height: max(0, background.bounds.height - 80))
+        scroll.frame = NSRect(x: 12, y: 12, width: max(0, background.bounds.width - 24), height: max(0, background.bounds.height - 48))
         for tile in grid.subviews where tile !== empty { tile.removeFromSuperview() }
         let width = max(1, scroll.contentSize.width), cellWidth = max(78, m.iconSize + 30)
         let columns = max(1, Int((width + m.spacing) / (cellWidth + m.spacing)))
@@ -322,7 +325,7 @@ final class ShelfController: NSObject, NSWindowDelegate {
     }
     @objc func toggleCollapsed() {
         let m = model, old = panel.frame, collapse = !m.isCollapsed
-        let h = collapse ? 60 : max(160, m.expandedHeight ?? 300)
+        let h = collapse ? 36 : max(160, m.expandedHeight ?? 300)
         edit { $0.collapsed = collapse; if collapse { $0.expandedHeight = old.height } }
         NSAnimationContext.runAnimationGroup({ context in
             context.duration = motion(0.26); context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
