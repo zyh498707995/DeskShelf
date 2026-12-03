@@ -6,6 +6,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var controllers: [UUID: ShelfController] = [:]
     var status: NSStatusItem!
     var saveTimer: Timer?
+    var manager: LibraryController?
+    var accessibilityObserver: NSObjectProtocol?
     var hidden = false
     var failing = false
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -16,6 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let image = NSImage(systemSymbolName: "square.grid.2x2", accessibilityDescription: "DeskShelf 桌面收纳") { image.isTemplate = true; status.button?.image = image }
         else { status.button?.title = "▦" }
+        applyAppearance(UserDefaults.standard.string(forKey: "appearance") ?? "system")
+        installMainMenu()
         rebuildMenu()
         if store.library.shelves.isEmpty {
             var shelf = Shelf()
@@ -25,11 +29,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for shelf in store.library.shelves { controllers[shelf.id] = ShelfController(app: self, shelf: shelf) }
         }
     }
+    func installMainMenu() {
+        let main = NSMenu()
+        func group(_ name: String, _ entries: [(String, Selector, String, AnyObject?)]) {
+            let root = NSMenuItem(); root.title = name; let menu = NSMenu(title: name); root.submenu = menu; main.addItem(root)
+            for (title, selector, key, target) in entries {
+                let item = NSMenuItem(title: title, action: selector, keyEquivalent: key); item.target = target; menu.addItem(item)
+            }
+        }
+        group("DeskShelf", [("关于 DeskShelf", #selector(about), "", self), ("管理收纳框…", #selector(showManager), "0", self), ("收纳框设置…", #selector(activeSettings), ",", self), ("退出 DeskShelf", #selector(quit), "q", self)])
+        group("文件", [("新建收纳框", #selector(newShelf), "n", self), ("打开所选项目", #selector(activeOpen), "o", self), ("收纳项目…", #selector(activeAdd), "", self)])
+        group("编辑", [("撤销", Selector(("undo:")), "z", nil), ("剪切", #selector(NSText.cut(_:)), "x", nil), ("复制", #selector(NSText.copy(_:)), "c", nil), ("粘贴", #selector(NSText.paste(_:)), "v", nil), ("全选", #selector(NSText.selectAll(_:)), "a", nil)])
+        group("显示", [("显示或隐藏收纳框", #selector(toggleHidden), "h", self), ("找回收纳框", #selector(resetPositions), "", self), ("跟随系统外观", #selector(systemAppearance), "", self), ("浅色外观", #selector(lightAppearance), "", self), ("深色外观", #selector(darkAppearance), "", self)])
+        let windowItem = NSMenuItem(); windowItem.title = "窗口"; let windows = NSMenu(title: "窗口"); windowItem.submenu = windows; main.addItem(windowItem); NSApp.windowsMenu = windows
+        NSApp.mainMenu = main
+        accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.controllers.values.forEach { $0.render() } }
+    }
+    func applyAppearance(_ mode: String) {
+        NSApp.appearance = mode == "light" ? NSAppearance(named: .aqua) : (mode == "dark" ? NSAppearance(named: .darkAqua) : nil)
+        UserDefaults.standard.set(mode, forKey: "appearance")
+        controllers.values.forEach { $0.render() }
+    }
+    @objc func systemAppearance() { applyAppearance("system") }
+    @objc func lightAppearance() { applyAppearance("light") }
+    @objc func darkAppearance() { applyAppearance("dark") }
+    var activeController: ShelfController? { controllers.values.first { $0.panel.isKeyWindow } ?? manager?.controller ?? controllers.values.first }
+    @objc func showManager() { if manager == nil { manager = LibraryController(app: self) }; manager?.show() }
+    @objc func activeSettings() { activeController?.showAppearance() }
+    @objc func activeOpen() { activeController?.selectedTile?.open() }
+    @objc func activeAdd() { activeController?.addFiles() }
     func rebuildMenu() {
         let menu = NSMenu()
         let title = NSMenuItem(title: "DeskShelf · 桌面收纳", action: nil, keyEquivalent: ""); menu.addItem(title); menu.addItem(.separator())
-        for (text, action, key) in [("新建收纳框", #selector(newShelf), "n"), (hidden ? "显示所有收纳框" : "隐藏所有收纳框", #selector(toggleHidden), "h"), ("把收纳框移回当前屏幕", #selector(resetPositions), ""), ("打开布局数据文件夹", #selector(openData), ""), ("导出布局…", #selector(exportLayout), ""), ("关于与使用说明", #selector(about), ""), ("退出 DeskShelf", #selector(quit), "q")] {
+        for (text, action, key) in [("管理收纳框…", #selector(showManager), "0"), ("新建收纳框", #selector(newShelf), "n"), (hidden ? "显示所有收纳框" : "隐藏所有收纳框", #selector(toggleHidden), "h"), ("把收纳框移回当前屏幕", #selector(resetPositions), ""), ("打开布局数据文件夹", #selector(openData), ""), ("导出布局…", #selector(exportLayout), ""), ("关于与使用说明", #selector(about), ""), ("退出 DeskShelf", #selector(quit), "q")] {
             let item = NSMenuItem(title: text, action: action, keyEquivalent: key); item.target = self; menu.addItem(item)
+            if ["新建收纳框", "把收纳框移回当前屏幕", "导出布局…", "关于与使用说明"].contains(text) { menu.addItem(.separator()) }
         }
         status.menu = menu
     }
@@ -42,11 +76,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         store.library.shelves.append(shelf)
         controllers[shelf.id] = ShelfController(app: self, shelf: shelf)
         if hidden { controllers[shelf.id]?.panel.orderOut(nil) }
-        scheduleSave()
+        scheduleSave(); manager?.reload()
     }
     func remove(_ id: UUID) {
         controllers[id]?.close(); controllers.removeValue(forKey: id)
-        store.library.shelves.removeAll { $0.id == id }; scheduleSave()
+        store.library.shelves.removeAll { $0.id == id }; scheduleSave(); manager?.reload()
     }
     @objc func toggleHidden() {
         hidden.toggle()
@@ -71,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     @objc func about() {
-        alert("DeskShelf 0.2.0 · 桌面收纳", "把文件夹、应用或文件拖进收纳框会移动本体，双击打开。\n\n• 拖动标题移动，拖边缘缩放\n• 双击标题展开收起，点 ••• 调整外观\n• 右键入口可调整顺序或重新指定位置\n• 移除收纳框不会删除真实收纳文件夹\n• 菜单栏 ▦ 可创建更多收纳框\n\n免费开源 · 无网络请求 · 只在明确拖入时移动本体\n布局导出含本机文件路径，请勿直接公开。")
+        alert("DeskShelf \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3") · 桌面收纳", "把文件夹、应用或文件拖进收纳框会移动本体，双击打开。\n\n• 拖动标题移动，拖边缘缩放\n• 双击标题展开收起，点 ••• 调整外观\n• 单击选中，方向键切换，Return 打开\n• 右键可分享、调整顺序或移回原位\n• 移除收纳框不会删除真实收纳文件夹\n• 菜单栏 ▦ 可创建更多收纳框\n\n免费开源 · 无网络请求 · 只在明确拖入时移动本体\n布局导出含本机文件路径，请勿直接公开。")
     }
     func scheduleSave() {
         saveTimer?.invalidate()
@@ -92,7 +126,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationWillTerminate(_ notification: Notification) { saveTimer?.invalidate(); save() }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        for c in controllers.values { c.panel.orderFrontRegardless() }
+        showManager()
         return true
     }
 }
@@ -144,6 +178,13 @@ func selfTest() throws {
     precondition(conflict.moved.isEmpty && !conflict.errors.isEmpty && FileManager.default.fileExists(atPath: collide.path))
     let recursive = storage.move([sourceDir], into: sourceDir.appendingPathComponent("nested"), shelfID: UUID())
     precondition(recursive.moved.isEmpty && !recursive.errors.isEmpty)
+    var legacyJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(shelf)) as! [String: Any]
+    legacyJSON.removeValue(forKey: "appearanceMode"); legacyJSON.removeValue(forKey: "titleSize")
+    let legacy = try JSONDecoder().decode(Shelf.self, from: JSONSerialization.data(withJSONObject: legacyJSON))
+    precondition(!legacy.usesSystemAppearance && legacy.headerFontSize == 12, "Existing custom appearance must survive migration")
+    var modern = Shelf(); modern.titleSize = 18
+    let modernCopy = try JSONDecoder().decode(Shelf.self, from: JSONEncoder().encode(modern))
+    precondition(modernCopy.usesSystemAppearance && modernCopy.headerFontSize == 18)
     print("PASS: layout persistence, bookmarks, backups, legacy preservation, actual file/folder moves, origin restoration, collision protection, recursive-move rejection")
 }
 if CommandLine.arguments.contains("--self-test") {

@@ -31,12 +31,13 @@ struct Shelf: Codable {
     var green: Double = 0.22
     var blue: Double = 0.32
     var opacity: Double = 0.78
-    var radius: Double = 22
+    var radius: Double = 12
     var iconSize: Double = 48
     var textSize: Double = 12
     var titleSize: Double?
     var headerFontSize: Double { min(20, max(10, titleSize ?? 12)) }
     var spacing: Double = 12
+    var appearanceMode: String? = "system"
     var lightText = true
     var floating = false
     var locked = false
