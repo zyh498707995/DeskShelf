@@ -42,6 +42,10 @@ struct Shelf: Codable {
     var floating = false
     var locked = false
     var items: [ShelfItem] = []
+    var dailyCodexRoot: String?
+    var dailyScope: String?
+    var dailyDate: String?
+    var isDaily: Bool { dailyCodexRoot != nil }
     var storagePath: String?
     var storageBookmark: Data?
     var collapsed: Bool?

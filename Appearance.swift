@@ -4,6 +4,7 @@ final class AppearanceController: NSObject, NSTextFieldDelegate {
     unowned let owner: ShelfController
     let panel: NSPanel
     let titleField = NSTextField()
+    let folderField = Design.label("", secondary: true)
     let colorWell = NSColorWell()
     let mode = NSPopUpButton()
     let lightToggle = NSButton(checkboxWithTitle: "自定义背景使用浅色文字", target: nil, action: nil)
@@ -14,21 +15,26 @@ final class AppearanceController: NSObject, NSTextFieldDelegate {
     var customControls: [NSControl] = []
     init(owner: ShelfController) {
         self.owner = owner
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: 440), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 480, height: owner.model.isDaily ? 580 : 440), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         super.init()
         panel.hidesOnDeactivate = false
         panel.title = "收纳框设置"; panel.isReleasedWhenClosed = false
-        panel.minSize = NSSize(width: 460, height: 430); panel.setFrameAutosaveName("DeskShelf.Inspector")
+        panel.minSize = NSSize(width: 460, height: owner.model.isDaily ? 560 : 430); panel.setFrameAutosaveName("DeskShelf.Inspector")
         let tabs = NSTabView(); tabs.translatesAutoresizingMaskIntoConstraints = false
         let content = NSView(); panel.contentView = content
         content.addSubview(tabs)
         NSLayoutConstraint.activate([tabs.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16), tabs.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16), tabs.topAnchor.constraint(equalTo: content.topAnchor, constant: 16), tabs.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16)])
+        titleField.isEditable = !owner.model.isDaily
         titleField.stringValue = owner.model.title; titleField.delegate = self; titleField.setAccessibilityLabel("收纳框名称")
         topToggle.target = self; topToggle.action = #selector(toggleTop(_:))
         lockToggle.target = self; lockToggle.action = #selector(toggleLock(_:))
-        let folder = Design.label(owner.app.files.directory(for: owner.model).path, secondary: true); folder.isSelectable = true
+        let folder = folderField; folder.stringValue = owner.app.files.directory(for: owner.model).path; folder.isSelectable = true
         let open = NSButton(title: "在访达中打开", target: owner, action: #selector(ShelfController.openFolder)); open.bezelStyle = .rounded
-        addTab("通用", views: [row("名称", titleField), topToggle, Design.label("置顶后会显示在其他应用窗口之上。", secondary: true), lockToggle, separator(), Design.label("文件存放位置"), folder, row("", open), Design.label("移除桌面框会保留文件。拖入项目会移动本体，重名时不会覆盖。", secondary: true)], to: tabs)
+        var dailyViews: [NSView] = []
+        if owner.model.isDaily {
+            dailyViews = [Design.label("每日任务收纳", secondary: false), Design.label("每天 0:00 按本机日期切换。旧文件继续保留在 Codex 日期文件夹中；睡眠时会在唤醒后切换。", secondary: true), NSButton(title: "查看往日任务…", target: owner, action: #selector(ShelfController.openDailyArchive))]
+        }
+        addTab("通用", views: [row("名称", titleField), topToggle, Design.label("置顶后会显示在其他应用窗口之上。", secondary: true), lockToggle, separator(), Design.label("文件存放位置"), folder, row("", open), Design.label("移除桌面框会保留文件。拖入项目会移动本体，重名时不会覆盖。", secondary: true)] + dailyViews, to: tabs)
         mode.addItems(withTitles: ["跟随系统", "自定义配色"]); mode.target = self; mode.action = #selector(changeMode)
         mode.setAccessibilityLabel("外观模式")
         colorWell.color = NSColor(srgbRed: owner.model.red, green: owner.model.green, blue: owner.model.blue, alpha: 1)
@@ -69,6 +75,7 @@ final class AppearanceController: NSObject, NSTextFieldDelegate {
     func show() { sync(); NSApp.activate(ignoringOtherApps: true); if !panel.isVisible { panel.center() }; panel.makeKeyAndOrderFront(nil) }
     func sync() {
         titleField.stringValue = owner.model.title
+        folderField.stringValue = owner.app.files.directory(for: owner.model).path
         mode.selectItem(at: owner.model.usesSystemAppearance ? 0 : 1)
         lightToggle.state = owner.model.lightText ? .on : .off
         topToggle.state = owner.model.floating ? .on : .off; lockToggle.state = owner.model.locked ? .on : .off

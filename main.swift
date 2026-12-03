@@ -7,6 +7,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var status: NSStatusItem!
     var saveTimer: Timer?
     var manager: LibraryController?
+    var dailyTimer: Timer?
+    var dailyObservers: [NSObjectProtocol] = []
     var accessibilityObserver: NSObjectProtocol?
     var hidden = false
     var failing = false
@@ -29,6 +31,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for shelf in store.library.shelves { controllers[shelf.id] = ShelfController(app: self, shelf: shelf) }
         }
     }
+    func setupDailyRotation() {
+        dailyTimer?.invalidate()
+        dailyTimer = Timer(fire: DailyShelf.nextMidnight(), interval: 0, repeats: false) { [weak self] _ in self?.rotateDaily() }
+        if let timer = dailyTimer { RunLoop.main.add(timer, forMode: .common) }
+    }
+    func rotateDaily() {
+        for controller in controllers.values where controller.model.isDaily && !controller.busy { controller.refreshDaily(); controller.watchDirectory() }
+        setupDailyRotation()
+    }
+    @objc func enableDailyShelf() {
+        if let existing = controllers.values.first(where: { $0.model.isDaily }) { existing.panel.makeKeyAndOrderFront(nil); return }
+        var shelf = Shelf(); shelf.title = "Codex · " + DailyShelf.day()
+        shelf.dailyCodexRoot = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("Codex").path
+        shelf.dailyScope = "tasks"; shelf.width = 400; shelf.height = 320
+        if let frame = NSScreen.main?.visibleFrame { shelf.x = max(frame.minX + 20, frame.maxX - shelf.width - 24); shelf.y = frame.maxY - shelf.height - 30 }
+        create(shelf); controllers[shelf.id]?.panel.makeKeyAndOrderFront(nil); setupDailyRotation()
+    }
     func installMainMenu() {
         let main = NSMenu()
         func group(_ name: String, _ entries: [(String, Selector, String, AnyObject?)]) {
@@ -38,11 +57,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         }
         group("DeskShelf", [("关于 DeskShelf", #selector(about), "", self), ("管理收纳框…", #selector(showManager), "0", self), ("收纳框设置…", #selector(activeSettings), ",", self), ("退出 DeskShelf", #selector(quit), "q", self)])
-        group("文件", [("新建收纳框", #selector(newShelf), "n", self), ("打开所选项目", #selector(activeOpen), "o", self), ("收纳项目…", #selector(activeAdd), "", self)])
+        group("文件", [("新建收纳框", #selector(newShelf), "n", self), ("Codex 每日收纳", #selector(enableDailyShelf), "", self), ("打开所选项目", #selector(activeOpen), "o", self), ("收纳项目…", #selector(activeAdd), "", self)])
         group("编辑", [("撤销", Selector(("undo:")), "z", nil), ("剪切", #selector(NSText.cut(_:)), "x", nil), ("复制", #selector(NSText.copy(_:)), "c", nil), ("粘贴", #selector(NSText.paste(_:)), "v", nil), ("全选", #selector(NSText.selectAll(_:)), "a", nil)])
         group("显示", [("显示或隐藏收纳框", #selector(toggleHidden), "h", self), ("找回收纳框", #selector(resetPositions), "", self), ("跟随系统外观", #selector(systemAppearance), "", self), ("浅色外观", #selector(lightAppearance), "", self), ("深色外观", #selector(darkAppearance), "", self)])
         let windowItem = NSMenuItem(); windowItem.title = "窗口"; let windows = NSMenu(title: "窗口"); windowItem.submenu = windows; main.addItem(windowItem); NSApp.windowsMenu = windows
         NSApp.mainMenu = main
+        setupDailyRotation()
+        dailyObservers.append(NotificationCenter.default.addObserver(forName: .NSCalendarDayChanged, object: nil, queue: .main) { [weak self] _ in self?.rotateDaily() })
+        dailyObservers.append(NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in self?.rotateDaily() })
+        dailyObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in self?.rotateDaily() })
         accessibilityObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil, queue: .main) { [weak self] _ in self?.controllers.values.forEach { $0.render() } }
     }
     func applyAppearance(_ mode: String) {
@@ -61,7 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func rebuildMenu() {
         let menu = NSMenu()
         let title = NSMenuItem(title: "DeskShelf · 桌面收纳", action: nil, keyEquivalent: ""); menu.addItem(title); menu.addItem(.separator())
-        for (text, action, key) in [("管理收纳框…", #selector(showManager), "0"), ("新建收纳框", #selector(newShelf), "n"), (hidden ? "显示所有收纳框" : "隐藏所有收纳框", #selector(toggleHidden), "h"), ("把收纳框移回当前屏幕", #selector(resetPositions), ""), ("打开布局数据文件夹", #selector(openData), ""), ("导出布局…", #selector(exportLayout), ""), ("关于与使用说明", #selector(about), ""), ("退出 DeskShelf", #selector(quit), "q")] {
+        for (text, action, key) in [("管理收纳框…", #selector(showManager), "0"), ("新建收纳框", #selector(newShelf), "n"), ("Codex 每日收纳", #selector(enableDailyShelf), ""), (hidden ? "显示所有收纳框" : "隐藏所有收纳框", #selector(toggleHidden), "h"), ("把收纳框移回当前屏幕", #selector(resetPositions), ""), ("打开布局数据文件夹", #selector(openData), ""), ("导出布局…", #selector(exportLayout), ""), ("关于与使用说明", #selector(about), ""), ("退出 DeskShelf", #selector(quit), "q")] {
             let item = NSMenuItem(title: text, action: action, keyEquivalent: key); item.target = self; menu.addItem(item)
             if ["新建收纳框", "把收纳框移回当前屏幕", "导出布局…", "关于与使用说明"].contains(text) { menu.addItem(.separator()) }
         }
@@ -185,6 +208,28 @@ func selfTest() throws {
     var modern = Shelf(); modern.titleSize = 18
     let modernCopy = try JSONDecoder().decode(Shelf.self, from: JSONEncoder().encode(modern))
     precondition(modernCopy.usesSystemAppearance && modernCopy.headerFontSize == 18)
+    var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
+    let late = ISO8601DateFormatter().date(from: "2026-12-03T14:59:59Z")!
+    var japanese = Calendar(identifier: .japanese); japanese.timeZone = calendar.timeZone
+    precondition(DailyShelf.day(late, calendar: japanese) == "2026-12-03", "Codex folders always use Gregorian years, even with Japanese calendar preferences")
+    let midnight = DailyShelf.nextMidnight(after: late, calendar: calendar)
+    precondition(DailyShelf.day(late, calendar: calendar) == "2026-12-03")
+    precondition(DailyShelf.day(midnight, calendar: calendar) == "2026-12-04")
+    precondition(midnight.timeIntervalSince(late) == 1)
+    let codex = root.appendingPathComponent("Codex")
+    let today = DailyShelf.directory(root: codex)
+    let task = today.appendingPathComponent("sample-task")
+    let output = task.appendingPathComponent("outputs")
+    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+    try bytes.write(to: output.appendingPathComponent("document.txt"))
+    precondition(DailyShelf.urls(root: codex, allTasks: true).map { $0.lastPathComponent } == ["sample-task"])
+    precondition(DailyShelf.urls(root: codex, allTasks: false).map { $0.lastPathComponent } == ["document.txt"])
+    let yesterday = codex.appendingPathComponent("2000-01-01")
+    try FileManager.default.createDirectory(at: yesterday, withIntermediateDirectories: true)
+    try bytes.write(to: yesterday.appendingPathComponent("keep.txt"))
+    _ = DailyShelf.urls(root: codex, allTasks: true)
+    let oldDayBytes = try Data(contentsOf: yesterday.appendingPathComponent("keep.txt")); precondition(oldDayBytes == bytes)
+    print("PASS: daily calendar midnight rollover, task/output scopes, previous-day file retention")
     print("PASS: layout persistence, bookmarks, backups, legacy preservation, actual file/folder moves, origin restoration, collision protection, recursive-move rejection")
 }
 if CommandLine.arguments.contains("--self-test") {

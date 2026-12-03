@@ -35,6 +35,7 @@ final class FileStorage {
         historyDirectory = dataDirectory.appendingPathComponent("MoveHistory", isDirectory: true)
     }
     func directory(for shelf: Shelf) -> URL {
+        if let root = shelf.dailyCodexRoot { return DailyShelf.directory(root: URL(fileURLWithPath: root)) }
         if let data = shelf.storageBookmark {
             var stale = false
             if let url = try? URL(resolvingBookmarkData: data, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale) { return url }

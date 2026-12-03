@@ -248,6 +248,8 @@ final class ShelfController: NSObject, NSWindowDelegate {
     var rendering = false
     var busy = false
     var watcher: DispatchSourceFileSystemObject?
+    var dailyWatchers: [DispatchSourceFileSystemObject] = []
+    var dailyRefresh: DispatchWorkItem?
     var model: Shelf { app.store.library.shelves[app.store.index(id)!] }
     init(app: AppDelegate, shelf: Shelf) {
         self.app = app; self.id = shelf.id
@@ -266,7 +268,7 @@ final class ShelfController: NSObject, NSWindowDelegate {
         rendering = true; panel.setFrame(safeFrame(shelf.frame), display: false); rendering = false
         refreshFiles(); render(); watchDirectory(); appear()
     }
-    deinit { watcher?.cancel() }
+    deinit { watcher?.cancel(); dailyWatchers.forEach { $0.cancel() }; dailyRefresh?.cancel() }
     func safeFrame(_ f: NSRect) -> NSRect {
         let frames = NSScreen.screens.map { $0.visibleFrame }
         if frames.contains(where: { $0.intersects(f) }) { return f }
@@ -283,6 +285,7 @@ final class ShelfController: NSObject, NSWindowDelegate {
         let mask: NSWindow.StyleMask = m.locked || m.isCollapsed ? [.borderless, .nonactivatingPanel] : [.borderless, .resizable, .nonactivatingPanel]
         if panel.styleMask != mask { panel.styleMask = mask }
         panel.title = m.title; header.title.stringValue = m.title
+        if m.isDaily { header.title.toolTip = "每天 0:00 切换当天任务；往日文件保留。" }
         header.detail.stringValue = busy ? "正在收纳…" : ""
         header.detail.isHidden = !busy; header.title.isHidden = busy
         header.title.font = .systemFont(ofSize: m.headerFontSize, weight: .regular)
@@ -302,6 +305,7 @@ final class ShelfController: NSObject, NSWindowDelegate {
         let itemWidth = (width - Double(columns - 1) * m.spacing) / Double(columns), itemHeight = m.iconSize + 47
         let rows = max(1, Int(ceil(Double(m.items.count) / Double(columns))))
         grid.frame = NSRect(x: 0, y: 0, width: width, height: max(scroll.contentSize.height, Double(rows) * (itemHeight + m.spacing)))
+        empty.stringValue = m.isDaily ? "今天还没有 Codex 任务\n新任务会自动出现在这里" : "将文件或文件夹拖到这里\n项目将从原位置移入此收纳框"
         empty.isHidden = !m.items.isEmpty; emptyAdd.isHidden = !m.items.isEmpty; emptyAdd.isEnabled = !busy; empty.textColor = m.secondaryInk
         empty.frame = NSRect(x: 10, y: max(12, grid.bounds.height / 2 - 56), width: max(0, width - 20), height: 56)
         emptyAdd.frame = NSRect(x: max(0, (width - 120) / 2), y: max(72, grid.bounds.height / 2 + 12), width: 120, height: 28)
@@ -324,7 +328,7 @@ final class ShelfController: NSObject, NSWindowDelegate {
             a.addButton(withTitle: "移动本体"); a.addButton(withTitle: "取消"); NSApp.activate(ignoringOtherApps: true)
             if a.runModal() != .alertFirstButtonReturn { return }
         }
-        let destination = app.files.directory(for: model)
+        let destination = model.isDaily ? app.files.directory(for: model).appendingPathComponent("每日收纳", isDirectory: true) : app.files.directory(for: model)
         do { try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true) }
         catch { app.alert("无法创建收纳文件夹", error.localizedDescription); return }
         edit { $0.storagePath = destination.path; $0.storageBookmark = try? destination.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) }
@@ -342,13 +346,46 @@ final class ShelfController: NSObject, NSWindowDelegate {
         }
     }
     func refreshFiles() {
+        if model.isDaily { refreshDaily(); return }
         guard let i = app.store.index(id), model.storagePath != nil else { return }
         let dir = app.files.directory(for: model)
         app.store.library.shelves[i].items = app.files.items(in: dir, shelfID: id, previous: model.items)
         app.store.library.shelves[i].storagePath = dir.path; render(); app.scheduleSave()
     }
+    func refreshDaily() {
+        guard let root = model.dailyCodexRoot, let i = app.store.index(id) else { return }
+        let date = DailyShelf.day()
+        let previous = model.dailyDate == date ? model.items : []
+        let urls = DailyShelf.urls(root: URL(fileURLWithPath: root), allTasks: model.dailyScope == "tasks")
+        let old = Dictionary(previous.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
+        app.store.library.shelves[i].items = urls.map { url in
+            var item = old[url.path] ?? ShelfItem(url: url)
+            item.path = url.path; item.stored = true; item.fileIdentity = FileStorage.identity(url)
+            return item
+        }
+        app.store.library.shelves[i].dailyDate = date
+        app.store.library.shelves[i].title = "Codex · " + date
+        if let selectedID = selectedID, !model.items.contains(where: { $0.id == selectedID }) { self.selectedID = nil }
+        render(); settings?.sync(); app.scheduleSave(); app.manager?.reload()
+    }
     func watchDirectory() {
         watcher?.cancel(); watcher = nil
+        dailyWatchers.forEach { $0.cancel() }; dailyWatchers.removeAll()
+        if let root = model.dailyCodexRoot {
+            for url in Set(DailyShelf.watchDirectories(root: URL(fileURLWithPath: root))) {
+                let fd = Darwin.open(url.path, O_EVTONLY)
+                guard fd >= 0 else { continue }
+                let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
+                source.setEventHandler { [weak self] in
+                    guard let self = self else { return }
+                    self.dailyRefresh?.cancel()
+                    let work = DispatchWorkItem { [weak self] in self?.refreshDaily(); self?.watchDirectory() }
+                    self.dailyRefresh = work; DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+                }
+                source.setCancelHandler { Darwin.close(fd) }; dailyWatchers.append(source); source.resume()
+            }
+            return
+        }
         guard model.storagePath != nil else { return }
         let fd = Darwin.open(app.files.directory(for: model).path, O_EVTONLY)
         guard fd >= 0 else { return }
@@ -369,6 +406,7 @@ final class ShelfController: NSObject, NSWindowDelegate {
         if model.storagePath == nil { edit { $0.storagePath = url.path }; watchDirectory() }
         NSWorkspace.shared.open(url)
     }
+    @objc func openDailyArchive() { if let root = model.dailyCodexRoot { NSWorkspace.shared.open(URL(fileURLWithPath: root)) } }
     @objc func collectLegacy() {
         let urls = model.items.filter { $0.stored != true }.map { $0.resolvedURL() }
         guard !urls.isEmpty else { return }
@@ -419,6 +457,7 @@ final class ShelfController: NSObject, NSWindowDelegate {
         let menu = NSMenu()
         var entries: [(String, Selector)] = [("收纳文件／文件夹／应用本体…", #selector(addFiles)), ("在访达中打开真实文件夹", #selector(openFolder)), (model.isCollapsed ? "展开收纳框" : "收起为胶囊", #selector(toggleCollapsed)), ("外观与布局…", #selector(showAppearance)), (model.locked ? "解锁位置与尺寸" : "锁定位置与尺寸", #selector(toggleLock)), ("复制视图（共用真实文件夹）", #selector(duplicate))]
         if model.items.contains(where: { $0.stored != true }) { entries.append(("将旧版入口收纳为本体…", #selector(collectLegacy))) }
+        if model.isDaily { entries.append(("查看往日任务…", #selector(openDailyArchive))) }
         entries.append(("移除桌面框（保留全部文件）…", #selector(removeShelf)))
         for (title, action) in entries {
             if title == "外观与布局…" || title.hasPrefix("移除桌面框") { menu.addItem(.separator()) }
@@ -431,5 +470,5 @@ final class ShelfController: NSObject, NSWindowDelegate {
         menu.autoenablesItems = false
         return menu
     }
-    func close() { watcher?.cancel(); settings?.panel.close(); panel.close() }
+    func close() { watcher?.cancel(); dailyWatchers.forEach { $0.cancel() }; dailyRefresh?.cancel(); settings?.panel.close(); panel.close() }
 }
