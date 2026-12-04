@@ -51,6 +51,7 @@ final class ShelfBackground: NSView {
     let effect = PassthroughEffect()
     override init(frame: NSRect) {
         super.init(frame: frame)
+        wantsLayer = true; layer?.masksToBounds = true
         registerForDraggedTypes([.fileURL])
         effect.material = .popover; effect.blendingMode = .behindWindow; effect.state = .active
         effect.alphaValue = 0.22; effect.wantsLayer = true
@@ -58,8 +59,26 @@ final class ShelfBackground: NSView {
     }
     required init?(coder: NSCoder) { fatalError() }
     override func layout() {
-        super.layout(); effect.frame = bounds.insetBy(dx: 1, dy: 1)
-        effect.layer?.cornerRadius = owner?.model.radius ?? 22; effect.layer?.masksToBounds = true
+        super.layout(); updateShape()
+    }
+    func updateShape() {
+        let radius = min(CGFloat(owner?.model.radius ?? 12), min(bounds.width, bounds.height) / 2)
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        layer?.cornerRadius = radius; layer?.masksToBounds = true
+        effect.frame = bounds
+        effect.layer?.cornerRadius = radius; effect.layer?.masksToBounds = true
+        // Backdrop material is rendered by the window server; use its native mask
+        // as well as clipping the view layer so it cannot keep the old silhouette.
+        let size = bounds.size
+        if size.width > 0 && size.height > 0 {
+            effect.maskImage = NSImage(size: size, flipped: false) { rect in
+                NSColor.black.setFill()
+                NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+                return true
+            }
+        }
+        CATransaction.commit()
+        needsDisplay = true
     }
     override var acceptsFirstResponder: Bool { true }
     override func viewDidChangeEffectiveAppearance() {
@@ -85,6 +104,7 @@ final class ShelfBackground: NSView {
     }
     override func draw(_ dirtyRect: NSRect) {
         guard let m = owner?.model else { return }
+        NSGraphicsContext.current?.cgContext.clear(bounds)
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: m.radius, yRadius: m.radius)
         let opaque = Design.reduceTransparency || Design.highContrast
         let fill = m.usesSystemAppearance ? NSColor.windowBackgroundColor.withAlphaComponent(opaque ? 1 : m.opacity) : m.color.withAlphaComponent(opaque ? 1 : m.opacity)
@@ -250,13 +270,14 @@ final class ShelfController: NSObject, NSWindowDelegate {
     var watcher: DispatchSourceFileSystemObject?
     var dailyWatchers: [DispatchSourceFileSystemObject] = []
     var dailyRefresh: DispatchWorkItem?
+    var watchGeneration = UUID()
     var model: Shelf { app.store.library.shelves[app.store.index(id)!] }
     init(app: AppDelegate, shelf: Shelf) {
         self.app = app; self.id = shelf.id
         panel = ShelfPanel(contentRect: shelf.frame, styleMask: [.borderless, .resizable, .nonactivatingPanel], backing: .buffered, defer: false)
         super.init()
         panel.isReleasedWhenClosed = false; panel.isOpaque = false; panel.backgroundColor = .clear
-        panel.hasShadow = true; panel.hidesOnDeactivate = false
+        panel.hasShadow = false; panel.hidesOnDeactivate = false
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         panel.minSize = NSSize(width: 210, height: 36); panel.delegate = self; panel.contentView = background
         background.owner = self; header.owner = self; background.addSubview(header)
@@ -314,7 +335,7 @@ final class ShelfController: NSObject, NSWindowDelegate {
             tile.frame = NSRect(x: Double(i % columns) * (itemWidth + m.spacing), y: Double(i / columns) * (itemHeight + m.spacing), width: itemWidth, height: itemHeight)
             grid.addSubview(tile); tile.needsLayout = true
         }
-        background.needsLayout = true; background.needsDisplay = true; rendering = false
+        background.updateShape(); background.needsLayout = true; background.needsDisplay = true; panel.invalidateShadow(); rendering = false
     }
     func edit(_ change: (inout Shelf) -> Void) {
         guard let i = app.store.index(id) else { return }
@@ -371,27 +392,36 @@ final class ShelfController: NSObject, NSWindowDelegate {
     func watchDirectory() {
         watcher?.cancel(); watcher = nil
         dailyWatchers.forEach { $0.cancel() }; dailyWatchers.removeAll()
-        if let root = model.dailyCodexRoot {
-            for url in Set(DailyShelf.watchDirectories(root: URL(fileURLWithPath: root))) {
-                let fd = Darwin.open(url.path, O_EVTONLY)
-                guard fd >= 0 else { continue }
-                let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
-                source.setEventHandler { [weak self] in
-                    guard let self = self else { return }
-                    self.dailyRefresh?.cancel()
-                    let work = DispatchWorkItem { [weak self] in self?.refreshDaily(); self?.watchDirectory() }
-                    self.dailyRefresh = work; DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
-                }
-                source.setCancelHandler { Darwin.close(fd) }; dailyWatchers.append(source); source.resume()
+        let generation = UUID(); watchGeneration = generation
+        let dailyRoot = model.dailyCodexRoot
+        guard dailyRoot != nil || model.storagePath != nil else { return }
+        let directory = dailyRoot == nil ? app.files.directory(for: model) : nil
+        // File Provider volumes may block open(O_EVTONLY). Never open watchers
+        // on the UI thread; discard a late result if the shelf has changed/closed.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let urls = dailyRoot.map { DailyShelf.watchDirectories(root: URL(fileURLWithPath: $0)) } ?? directory.map { [$0] } ?? []
+            let descriptors = Set(urls).compactMap { url -> Int32? in
+                let fd = Darwin.open(url.path, O_EVTONLY | O_NONBLOCK)
+                return fd >= 0 ? fd : nil
             }
-            return
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.watchGeneration == generation else { descriptors.forEach { Darwin.close($0) }; return }
+                for fd in descriptors {
+                    let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
+                    source.setEventHandler { [weak self] in
+                        guard let self = self else { return }
+                        if dailyRoot != nil {
+                            self.dailyRefresh?.cancel()
+                            let work = DispatchWorkItem { [weak self] in self?.refreshDaily(); self?.watchDirectory() }
+                            self.dailyRefresh = work; DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: work)
+                        } else { self.refreshFiles() }
+                    }
+                    source.setCancelHandler { Darwin.close(fd) }
+                    if dailyRoot != nil { self.dailyWatchers.append(source) } else { self.watcher = source }
+                    source.resume()
+                }
+            }
         }
-        guard model.storagePath != nil else { return }
-        let fd = Darwin.open(app.files.directory(for: model).path, O_EVTONLY)
-        guard fd >= 0 else { return }
-        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
-        source.setEventHandler { [weak self] in self?.refreshFiles() }; source.setCancelHandler { Darwin.close(fd) }
-        watcher = source; source.resume()
     }
     @objc func addFiles() {
         guard !busy else { return }
@@ -470,5 +500,5 @@ final class ShelfController: NSObject, NSWindowDelegate {
         menu.autoenablesItems = false
         return menu
     }
-    func close() { watcher?.cancel(); dailyWatchers.forEach { $0.cancel() }; dailyRefresh?.cancel(); settings?.panel.close(); panel.close() }
+    func close() { watchGeneration = UUID(); watcher?.cancel(); dailyWatchers.forEach { $0.cancel() }; dailyRefresh?.cancel(); settings?.panel.close(); panel.close() }
 }
