@@ -287,7 +287,10 @@ final class ShelfController: NSObject, NSWindowDelegate {
         panel.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         panel.minSize = NSSize(width: 210, height: 36); panel.delegate = self; panel.contentView = background
         background.owner = self; header.owner = self; background.addSubview(header)
-        scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.borderType = .noBorder
+        scroll.drawsBackground = false
+        scroll.scrollerStyle = .overlay
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
         scroll.documentView = grid; background.addSubview(scroll)
         empty.alignment = .center; empty.font = .systemFont(ofSize: 12); grid.addSubview(empty)
         emptyAdd.target = self; emptyAdd.action = #selector(addFiles); emptyAdd.bezelStyle = .rounded; grid.addSubview(emptyAdd)
@@ -337,8 +340,12 @@ final class ShelfController: NSObject, NSWindowDelegate {
         let width = max(1, scroll.contentSize.width), cellWidth = max(78, m.iconSize + 30)
         let columns = max(1, Int((width + m.spacing) / (cellWidth + m.spacing))); columnCount = columns
         let itemWidth = (width - Double(columns - 1) * m.spacing) / Double(columns), itemHeight = m.iconSize + (m.displaysIconNames ? m.iconCaptionHeight + 13 : 12)
-        let rows = max(1, Int(ceil(Double(m.items.count) / Double(columns))))
-        grid.frame = NSRect(x: 0, y: 0, width: width, height: max(scroll.contentSize.height, Double(rows) * (itemHeight + m.spacing)))
+        let rows = (m.items.count + columns - 1) / columns
+        let rowsHeight = Double(rows) * itemHeight + Double(max(0, rows - 1)) * m.spacing
+        let viewportHeight = scroll.contentSize.height
+        let needsScroll = rowsHeight > viewportHeight
+        if scroll.hasVerticalScroller != needsScroll { scroll.hasVerticalScroller = needsScroll }
+        grid.frame = NSRect(x: 0, y: 0, width: width, height: max(viewportHeight, rowsHeight))
         empty.stringValue = m.isDaily ? "今天还没有 Codex 任务\n新任务会自动出现在这里" : "将文件或文件夹拖到这里\n项目将从原位置移入此收纳框"
         empty.isHidden = !m.items.isEmpty; emptyAdd.isHidden = !m.items.isEmpty; emptyAdd.isEnabled = !busy; empty.textColor = m.secondaryInk
         empty.frame = NSRect(x: 10, y: max(12, grid.bounds.height / 2 - 56), width: max(0, width - 20), height: 56)
