@@ -36,6 +36,7 @@ final class DragHeader: NSView {
         lockButton.frame = NSRect(x: bounds.width - 64, y: (bounds.height - 28) / 2, width: 28, height: 28)
         menuButton.frame = NSRect(x: bounds.width - 36, y: (bounds.height - 28) / 2, width: 28, height: 28)
     }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func mouseDown(with event: NSEvent) {
         guard let owner = owner else { return }
         if event.clickCount >= 2 { owner.toggleCollapsed(); return }
@@ -86,6 +87,7 @@ final class ShelfBackground: NSView {
         needsDisplay = true
     }
     override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         DispatchQueue.main.async { [weak self] in self?.owner?.render() }
@@ -122,11 +124,17 @@ final class ShelfBackground: NSView {
     }
     func urls(_ sender: NSDraggingInfo) -> [URL] { sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [] }
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        let valid = !urls(sender).isEmpty && owner?.busy == false
-        dragHighlighted = valid; needsDisplay = true
-        return valid ? .move : []
+        let operation = dropOperation(sender)
+        dragHighlighted = !operation.isEmpty; needsDisplay = true
+        return operation
     }
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { owner?.busy == true || urls(sender).isEmpty ? [] : .move }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { dropOperation(sender) }
+    private func dropOperation(_ sender: NSDraggingInfo) -> NSDragOperation {
+        let list = urls(sender)
+        guard !list.isEmpty && owner?.busy == false else { return [] }
+        guard list.allSatisfy({ ShelfItem.applicationURL(for: $0) != nil }) else { return .move }
+        return sender.draggingSourceOperationMask.contains(.copy) ? .copy : .link
+    }
     override func draggingExited(_ sender: NSDraggingInfo?) { dragHighlighted = false; needsDisplay = true }
     override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { !urls(sender).isEmpty && owner?.busy == false }
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
@@ -156,9 +164,11 @@ final class ItemTile: NSView, NSDraggingSource {
         label.maximumNumberOfLines = 2; label.usesSingleLineMode = false; addSubview(label)
         toolTip = "\(url.path)\n双击打开本体 · 拖出可移走 · 右键管理"
         setAccessibilityElement(true); setAccessibilityRole(.button); setAccessibilityLabel(label.stringValue)
+        updateSelectionAppearance()
     }
     required init?(coder: NSCoder) { fatalError() }
     override func hitTest(_ point: NSPoint) -> NSView? { bounds.contains(convert(point, from: superview)) ? self : nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     override func updateTrackingAreas() {
         super.updateTrackingAreas(); if let tracking = tracking { removeTrackingArea(tracking) }
         let t = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self); addTrackingArea(t); tracking = t
@@ -166,11 +176,17 @@ final class ItemTile: NSView, NSDraggingSource {
     override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
     override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
     override func draw(_ dirtyRect: NSRect) {
-        if selected || hovered {
-            (selected ? NSColor.controlAccentColor.withAlphaComponent(Design.highContrast ? 0.30 : 0.18) : NSColor.labelColor.withAlphaComponent(0.06)).setFill()
-            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6); path.fill()
-            if selected { NSColor.controlAccentColor.setStroke(); path.lineWidth = Design.highContrast ? 2 : 1; path.stroke() }
+        guard selected || hovered else { return }
+        if selected {
+            NSColor.white.withAlphaComponent(Design.highContrast ? 0.28 : 0.16).setFill()
+        } else {
+            NSColor.labelColor.withAlphaComponent(0.05).setFill()
         }
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 6, yRadius: 6).fill()
+    }
+    func updateSelectionAppearance() {
+        needsDisplay = true
+        setAccessibilityValue(selected ? "已选中" : "")
     }
     override func accessibilityPerformShowMenu() -> Bool { showContextMenu(); return true }
     override func layout() {
@@ -182,14 +198,23 @@ final class ItemTile: NSView, NSDraggingSource {
         label.textColor = m.labelColor?.color ?? m.ink
         alphaValue = FileManager.default.fileExists(atPath: item.resolvedURL().path) ? 1 : 0.5
     }
-    override func mouseDown(with event: NSEvent) { owner?.panel.makeKey(); owner?.panel.makeFirstResponder(owner?.background); owner?.select(item.id); if event.clickCount >= 2 { open() } }
+    override func mouseDown(with event: NSEvent) {
+        guard let owner else { return }
+        owner.panel.makeKey()
+        owner.panel.makeFirstResponder(owner.background)
+        owner.select(item.id)
+        if event.clickCount == 2 { open() }
+    }
     override func mouseDragged(with event: NSEvent) {
         guard let image = icon.image else { return }
         let drag = NSDraggingItem(pasteboardWriter: item.resolvedURL() as NSURL)
         drag.setDraggingFrame(icon.frame, contents: image)
         beginDraggingSession(with: [drag], event: event, source: self)
     }
-    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { [.move, .copy] }
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        if item.stored != true && ShelfItem.applicationURL(for: item.resolvedURL()) != nil { return .link }
+        return [.move, .copy]
+    }
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) { owner?.refreshFiles() }
     override func accessibilityPerformPress() -> Bool { open(); return true }
     @objc func open() {
@@ -209,7 +234,7 @@ final class ItemTile: NSView, NSDraggingSource {
         var entries: [(String, Selector)] = [("打开本体", #selector(open)), ("在访达中显示", #selector(reveal)), ("共享…", #selector(share)), ("向前排列", #selector(moveEarlier)), ("向后排列", #selector(moveLater))]
         if item.originalPath != nil { entries.append(("移回原来的位置", #selector(restore))) }
         if item.stored == true { entries.append(("移到废纸篓…", #selector(trash))) }
-        if item.stored != true { entries.append(("移除旧版入口（保留原文件）", #selector(removeLegacy))) }
+        if item.stored != true { entries.append(("移除快捷入口（保留原项目）", #selector(removeLegacy))) }
         for (name, action) in entries {
             if ["向前排列", "移回原来的位置", "移到废纸篓…"].contains(name) { menu.addItem(.separator()) }
             let entry = NSMenuItem(title: name, action: action, keyEquivalent: ""); entry.target = self; menu.addItem(entry)
@@ -253,15 +278,19 @@ final class ShelfController: NSObject, NSWindowDelegate {
     let header = DragHeader(frame: .zero)
     let scroll = NSScrollView()
     let grid = GridView(frame: .zero)
-    let empty = NSTextField(wrappingLabelWithString: "将文件或文件夹拖到这里\n项目将从原位置移入此收纳框")
+    let empty = NSTextField(wrappingLabelWithString: "拖入应用以创建快捷入口\n拖入文件或文件夹以收纳本体")
     let emptyAdd = NSButton(title: "收纳项目…", target: nil, action: nil)
     let progress = NSProgressIndicator()
     var selectedID: UUID?
     var columnCount = 1
     var selectedTile: ItemTile? { grid.subviews.compactMap { $0 as? ItemTile }.first { $0.item.id == selectedID } }
-    func select(_ id: UUID?) {
-        selectedID = id
-        for tile in grid.subviews.compactMap({ $0 as? ItemTile }) { tile.needsDisplay = true; tile.setAccessibilityValue(tile.selected ? "已选中" : "") }
+    func select(_ itemID: UUID?) {
+        if itemID != nil { app.clearShelfSelections(except: id) }
+        guard selectedID != itemID else { return }
+        let previous = selectedTile
+        selectedID = itemID
+        previous?.updateSelectionAppearance()
+        selectedTile?.updateSelectionAppearance()
     }
     func moveSelection(_ offset: Int) {
         guard !model.items.isEmpty else { return }
@@ -346,7 +375,7 @@ final class ShelfController: NSObject, NSWindowDelegate {
         let needsScroll = rowsHeight > viewportHeight
         if scroll.hasVerticalScroller != needsScroll { scroll.hasVerticalScroller = needsScroll }
         grid.frame = NSRect(x: 0, y: 0, width: width, height: max(viewportHeight, rowsHeight))
-        empty.stringValue = m.isDaily ? "今天还没有 Codex 任务\n新任务会自动出现在这里" : "将文件或文件夹拖到这里\n项目将从原位置移入此收纳框"
+        empty.stringValue = m.isDaily ? "今天还没有 Codex 任务\n新任务会自动出现在这里" : "拖入应用以创建快捷入口\n拖入文件或文件夹以收纳本体"
         empty.isHidden = !m.items.isEmpty; emptyAdd.isHidden = !m.items.isEmpty; emptyAdd.isEnabled = !busy; empty.textColor = m.secondaryInk
         empty.frame = NSRect(x: 10, y: max(12, grid.bounds.height / 2 - 56), width: max(0, width - 20), height: 56)
         emptyAdd.frame = NSRect(x: max(0, (width - 120) / 2), y: max(72, grid.bounds.height / 2 + 12), width: 120, height: 28)
@@ -363,20 +392,28 @@ final class ShelfController: NSObject, NSWindowDelegate {
     }
     func add(_ urls: [URL]) {
         guard !busy else { return }
-        if urls.contains(where: { $0.pathExtension.lowercased() == "app" }) {
-            let a = NSAlert(); a.messageText = "移动应用本体到收纳框？"
-            a.informativeText = "应用会离开原位置；正在运行的应用无法移动，部分应用的自动更新可能依赖原安装位置。文件不会变成快捷方式。"
-            a.addButton(withTitle: "移动本体"); a.addButton(withTitle: "取消"); NSApp.activate(ignoringOtherApps: true)
-            if a.runModal() != .alertFirstButtonReturn { return }
+        var applications: [URL] = []
+        var files: [URL] = []
+        for url in urls where url.isFileURL {
+            if let application = ShelfItem.applicationURL(for: url) {
+                applications.append(application)
+            } else {
+                files.append(url)
+            }
         }
+        if !applications.isEmpty {
+            edit { $0.add(applications) }
+            app.manager?.reload()
+        }
+        guard !files.isEmpty else { return }
         let destination = model.isDaily ? app.files.directory(for: model).appendingPathComponent("每日收纳", isDirectory: true) : app.files.directory(for: model)
         do { try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true) }
         catch { app.alert("无法创建收纳文件夹", error.localizedDescription); return }
         edit { $0.storagePath = destination.path; $0.storageBookmark = try? destination.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) }
         busy = true; render()
-        let storage = app.files!, shelfID = id
+        let storage = app.files!, shelfID = id, filesToMove = files
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = storage.move(urls, into: destination, shelfID: shelfID)
+            let result = storage.move(filesToMove, into: destination, shelfID: shelfID)
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.busy = false; self.refreshFiles(); self.watchDirectory()
@@ -399,11 +436,13 @@ final class ShelfController: NSObject, NSWindowDelegate {
         let previous = model.dailyDate == date ? model.items : []
         let urls = DailyShelf.urls(root: URL(fileURLWithPath: root), allTasks: model.dailyScope == "tasks")
         let old = Dictionary(previous.map { ($0.path, $0) }, uniquingKeysWith: { a, _ in a })
-        app.store.library.shelves[i].items = urls.map { url in
+        let refreshed = urls.map { url in
             var item = old[url.path] ?? ShelfItem(url: url)
             item.path = url.path; item.stored = true; item.fileIdentity = FileStorage.identity(url)
             return item
         }
+        let applications = model.items.filter { $0.stored != true && ShelfItem.applicationURL(for: $0.resolvedURL()) != nil }
+        app.store.library.shelves[i].items = refreshed + applications
         app.store.library.shelves[i].dailyDate = date
         app.store.library.shelves[i].title = "Codex · " + date
         if let selectedID = selectedID, !model.items.contains(where: { $0.id == selectedID }) { self.selectedID = nil }
@@ -446,7 +485,7 @@ final class ShelfController: NSObject, NSWindowDelegate {
     @objc func addFiles() {
         guard !busy else { return }
         let picker = NSOpenPanel(); picker.canChooseFiles = true; picker.canChooseDirectories = true; picker.allowsMultipleSelection = true
-        picker.prompt = "移动本体到收纳框"; NSApp.activate(ignoringOtherApps: true)
+        picker.prompt = "加入收纳框"; NSApp.activate(ignoringOtherApps: true)
         if picker.runModal() == .OK { add(picker.urls) }
     }
     @objc func openFolder() {
@@ -457,8 +496,13 @@ final class ShelfController: NSObject, NSWindowDelegate {
         NSWorkspace.shared.open(url)
     }
     @objc func openDailyArchive() { if let root = model.dailyCodexRoot { NSWorkspace.shared.open(URL(fileURLWithPath: root)) } }
+    private var movableShortcutURLs: [URL] {
+        model.items.filter { $0.stored != true }.map { $0.resolvedURL() }.filter {
+            ShelfItem.applicationURL(for: $0) == nil
+        }
+    }
     @objc func collectLegacy() {
-        let urls = model.items.filter { $0.stored != true }.map { $0.resolvedURL() }
+        let urls = movableShortcutURLs
         guard !urls.isEmpty else { return }
         let a = NSAlert(); a.messageText = "将 \(urls.count) 个旧入口收纳为本体？"; a.informativeText = "以下项目将离开原位置，移入收纳文件夹：\n" + urls.map { $0.lastPathComponent }.joined(separator: "\n")
         a.addButton(withTitle: "移动本体"); a.addButton(withTitle: "取消"); NSApp.activate(ignoringOtherApps: true)
@@ -466,6 +510,7 @@ final class ShelfController: NSObject, NSWindowDelegate {
     }
     func windowDidResize(_ notification: Notification) { if !rendering { recordFrame(); render() } }
     func windowDidMove(_ notification: Notification) { if !rendering { recordFrame() } }
+    func windowDidResignKey(_ notification: Notification) { select(nil) }
     func recordFrame() {
         guard let i = app.store.index(id) else { return }
         let f = panel.frame
@@ -514,8 +559,8 @@ final class ShelfController: NSObject, NSWindowDelegate {
     }
     func makeMenu() -> NSMenu {
         let menu = NSMenu()
-        var entries: [(String, Selector)] = [("收纳文件／文件夹／应用本体…", #selector(addFiles)), ("在访达中打开真实文件夹", #selector(openFolder)), (model.isCollapsed ? "展开收纳框" : "收起为胶囊", #selector(toggleCollapsed)), ("外观与布局…", #selector(showAppearance)), ("复制样式到…", #selector(copyStyle)), (model.locked ? "解锁位置与尺寸" : "锁定位置与尺寸", #selector(toggleLock)), ("复制视图（共用真实文件夹）", #selector(duplicate))]
-        if model.items.contains(where: { $0.stored != true }) { entries.append(("将旧版入口收纳为本体…", #selector(collectLegacy))) }
+        var entries: [(String, Selector)] = [("添加文件、文件夹或应用快捷入口…", #selector(addFiles)), ("在访达中打开真实文件夹", #selector(openFolder)), (model.isCollapsed ? "展开收纳框" : "收起为胶囊", #selector(toggleCollapsed)), ("外观与布局…", #selector(showAppearance)), ("复制样式到…", #selector(copyStyle)), (model.locked ? "解锁位置与尺寸" : "锁定位置与尺寸", #selector(toggleLock)), ("复制视图（共用真实文件夹）", #selector(duplicate))]
+        if !movableShortcutURLs.isEmpty { entries.append(("将文件快捷入口收纳为本体…", #selector(collectLegacy))) }
         if model.isDaily { entries.append(("查看往日任务…", #selector(openDailyArchive))) }
         entries.append(("移除桌面框（保留全部文件）…", #selector(removeShelf)))
         for (title, action) in entries {

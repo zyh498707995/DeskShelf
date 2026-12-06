@@ -11,6 +11,14 @@ struct ShelfItem: Codable, Equatable {
         path = url.path
         bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
     }
+    static func applicationURL(for url: URL) -> URL? {
+        guard url.isFileURL else { return nil }
+        let isAlias = (try? url.resourceValues(forKeys: [.isAliasFileKey]).isAliasFile) == true
+        let target = isAlias ? (try? URL(resolvingAliasFileAt: url, options: [.withoutUI, .withoutMounting])) ?? url : url
+        let resolved = target.standardizedFileURL.resolvingSymlinksInPath()
+        return resolved.pathExtension.lowercased() == "app" ? resolved : nil
+    }
+
     func resolvedURL() -> URL {
         if stored == true { return URL(fileURLWithPath: path) }
         if let data = bookmark {

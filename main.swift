@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var dailyTimer: Timer?
     var dailyObservers: [NSObjectProtocol] = []
     var accessibilityObserver: NSObjectProtocol?
+    private var shelfClickMonitors: [Any] = []
     var hidden = false
     var failing = false
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -22,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else { status.button?.title = "▦" }
         applyAppearance(UserDefaults.standard.string(forKey: "appearance") ?? "system")
         installMainMenu()
+        installShelfClickMonitors()
         rebuildMenu()
         if store.library.shelves.isEmpty {
             var shelf = Shelf()
@@ -31,6 +33,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for shelf in store.library.shelves { controllers[shelf.id] = ShelfController(app: self, shelf: shelf) }
         }
     }
+    func clearShelfSelections(except shelfID: UUID? = nil) {
+        for (id, controller) in controllers where id != shelfID {
+            controller.select(nil)
+        }
+    }
+
+    private func installShelfClickMonitors() {
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
+        if let local = NSEvent.addLocalMonitorForEvents(matching: clicks, handler: { [weak self] event in
+            if let panel = event.window as? ShelfPanel, let content = panel.contentView {
+                let point = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+                if content.hitTest(point) is ItemTile { return event }
+            }
+            self?.clearShelfSelections()
+            return event
+        }) {
+            shelfClickMonitors.append(local)
+        }
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: clicks, handler: { [weak self] _ in
+            self?.clearShelfSelections()
+        }) {
+            shelfClickMonitors.append(global)
+        }
+    }
+
     func setupDailyRotation() {
         dailyTimer?.invalidate()
         dailyTimer = Timer(fire: DailyShelf.nextMidnight(), interval: 0, repeats: false) { [weak self] _ in self?.rotateDaily() }
@@ -137,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     @objc func about() {
-        alert("DeskShelf \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3") · 桌面收纳", "把文件夹、应用或文件拖进收纳框会移动本体，双击打开。\n\n• 拖动标题移动，拖边缘缩放\n• 双击标题展开收起，点 ••• 调整外观\n• 单击选中，方向键切换，Return 打开\n• 右键可分享、调整顺序或移回原位\n• 移除收纳框不会删除真实收纳文件夹\n• 菜单栏 ▦ 可创建更多收纳框\n\n免费开源 · 无网络请求 · 只在明确拖入时移动本体\n布局导出含本机文件路径，请勿直接公开。")
+        alert("DeskShelf \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.3") · 桌面收纳", "拖入应用会添加快捷入口，拖入文件或文件夹会移动本体。双击打开。\n\n• 拖动标题移动，拖边缘缩放\n• 双击标题展开收起，点 ••• 调整外观\n• 单击选中，方向键切换，Return 打开\n• 右键可分享、调整顺序或移回原位\n• 移除收纳框不会删除真实收纳文件夹\n• 菜单栏 ▦ 可创建更多收纳框\n\n免费开源 · 无网络请求 · 只在明确拖入时移动本体\n布局导出含本机文件路径，请勿直接公开。")
     }
     func scheduleSave() {
         saveTimer?.invalidate()
@@ -156,7 +183,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if controllers.values.contains(where: { $0.busy }) { alert("文件正在移动", "请等待收纳完成后退出，避免中断跨磁盘复制。"); return .terminateCancel }
         return .terminateNow
     }
-    func applicationWillTerminate(_ notification: Notification) { saveTimer?.invalidate(); save() }
+    func applicationWillTerminate(_ notification: Notification) {
+        shelfClickMonitors.forEach(NSEvent.removeMonitor)
+        saveTimer?.invalidate()
+        save()
+    }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showManager()
         return true
@@ -169,6 +200,17 @@ func selfTest() throws {
     defer { try? FileManager.default.removeItem(at: root) }
     let original = root.appendingPathComponent("original.txt"); let bytes = Data("keep this file".utf8); try bytes.write(to: original)
     let folder = root.appendingPathComponent("folder"); try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let bundle = root.appendingPathComponent("Test App.app", isDirectory: true)
+    try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+    let linkedBundle = root.appendingPathComponent("Test App Link.app")
+    try FileManager.default.createSymbolicLink(at: linkedBundle, withDestinationURL: bundle)
+    let application = ShelfItem.applicationURL(for: linkedBundle)
+    precondition(application == bundle.resolvingSymlinksInPath(), "An app link must resolve to the original bundle")
+    precondition(ShelfItem.applicationURL(for: original) == nil, "Regular files must still use file storage")
+    var launcher = Shelf()
+    launcher.add([application!, application!])
+    precondition(launcher.items.count == 1 && launcher.items[0].stored != true)
+    precondition(FileManager.default.fileExists(atPath: bundle.path), "Adding an app shortcut must retain the original")
     let store = try Store(directory: root.appendingPathComponent("data"))
     var shelf = Shelf(); shelf.add([original, original, folder])
     precondition(shelf.items.count == 2, "Duplicate entries must be ignored")

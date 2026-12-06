@@ -89,7 +89,7 @@ final class AppearanceController: NSObject, NSTextFieldDelegate {
         if owner.model.isDaily {
             dailyViews = [Design.label("每日任务收纳", secondary: false), Design.label("每天 0:00 按本机日期切换。旧文件继续保留在 Codex 日期文件夹中；睡眠时会在唤醒后切换。", secondary: true), NSButton(title: "查看往日任务…", target: owner, action: #selector(ShelfController.openDailyArchive))]
         }
-        addTab("通用", views: [row("名称", titleField), topToggle, Design.label("置顶后会显示在其他应用窗口之上。", secondary: true), lockToggle, separator(), Design.label("文件存放位置"), folder, row("", open), Design.label("移除桌面框会保留文件。拖入项目会移动本体，重名时不会覆盖。", secondary: true)] + dailyViews, to: tabs)
+        addTab("通用", views: [row("名称", titleField), topToggle, Design.label("置顶后会显示在其他应用窗口之上。", secondary: true), lockToggle, separator(), Design.label("文件存放位置"), folder, row("", open), Design.label("拖入应用会创建快捷入口。拖入普通文件会移动本体，重名时不会覆盖。移除桌面框会保留文件。", secondary: true)] + dailyViews, to: tabs)
         mode.addItems(withTitles: ["跟随系统", "自定义配色"]); mode.target = self; mode.action = #selector(changeMode)
         mode.setAccessibilityLabel("外观模式")
         colorWell.color = NSColor(srgbRed: owner.model.red, green: owner.model.green, blue: owner.model.blue, alpha: 1)
