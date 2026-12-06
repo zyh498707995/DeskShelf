@@ -11,14 +11,17 @@ final class DragHeader: NSView {
     let title = NSTextField(labelWithString: "")
     let detail = NSTextField(labelWithString: "本体收纳")
     let collapse = NSButton()
+    let lockButton = NSButton()
     let menuButton = NSButton()
     override init(frame: NSRect) {
         super.init(frame: frame)
         title.font = .systemFont(ofSize: 12, weight: .regular); title.lineBreakMode = .byTruncatingTail
         detail.font = .systemFont(ofSize: 10.5, weight: .medium)
         for label in [title, detail] { label.isSelectable = false; addSubview(label) }
-        for button in [collapse, menuButton] { button.isBordered = false; button.imagePosition = .imageOnly; addSubview(button) }
+        for button in [collapse, lockButton, menuButton] { button.isBordered = false; button.imagePosition = .imageOnly; addSubview(button) }
         collapse.target = self; collapse.action = #selector(toggle); collapse.setAccessibilityLabel("展开或收起收纳框")
+        lockButton.target = self
+        lockButton.action = #selector(toggleLock)
         menuButton.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: "收纳框菜单")
         collapse.toolTip = "展开或收起"; menuButton.toolTip = "收纳框操作"
         menuButton.target = self; menuButton.action = #selector(showMenu); menuButton.setAccessibilityLabel("收纳框菜单")
@@ -28,8 +31,9 @@ final class DragHeader: NSView {
         super.layout()
         let size = owner?.model.headerFontSize ?? 12
         collapse.frame = NSRect(x: 9, y: (bounds.height - 28) / 2, width: 28, height: 28)
-        title.frame = NSRect(x: 38, y: (bounds.height - size - 5) / 2, width: max(0, bounds.width - 80), height: size + 5)
+        title.frame = NSRect(x: 38, y: (bounds.height - size - 5) / 2, width: max(0, bounds.width - 106), height: size + 5)
         detail.frame = title.frame
+        lockButton.frame = NSRect(x: bounds.width - 64, y: (bounds.height - 28) / 2, width: 28, height: 28)
         menuButton.frame = NSRect(x: bounds.width - 36, y: (bounds.height - 28) / 2, width: 28, height: 28)
     }
     override func mouseDown(with event: NSEvent) {
@@ -38,6 +42,7 @@ final class DragHeader: NSView {
         if !owner.model.locked { window?.performDrag(with: event) }
     }
     @objc func toggle() { owner?.toggleCollapsed() }
+    @objc func toggleLock() { owner?.toggleLock() }
     @objc func showMenu() {
         guard let owner = owner else { return }
         owner.makeMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: menuButton.bounds.height), in: menuButton)
@@ -171,9 +176,10 @@ final class ItemTile: NSView, NSDraggingSource {
     override func layout() {
         super.layout(); guard let m = owner?.model else { return }
         icon.frame = NSRect(x: (bounds.width - m.iconSize) / 2, y: bounds.height - m.iconSize - 6, width: m.iconSize, height: m.iconSize)
-        label.frame = NSRect(x: 4, y: 3, width: bounds.width - 8, height: 34)
+        label.frame = NSRect(x: 4, y: 3, width: bounds.width - 8, height: m.iconCaptionHeight)
         label.font = .systemFont(ofSize: m.textSize, weight: .regular)
-        label.textColor = m.ink
+        label.isHidden = !m.displaysIconNames
+        label.textColor = m.labelColor?.color ?? m.ink
         alphaValue = FileManager.default.fileExists(atPath: item.resolvedURL().path) ? 1 : 0.5
     }
     override func mouseDown(with event: NSEvent) { owner?.panel.makeKey(); owner?.panel.makeFirstResponder(owner?.background); owner?.select(item.id); if event.clickCount >= 2 { open() } }
@@ -313,6 +319,13 @@ final class ShelfController: NSObject, NSWindowDelegate {
         header.collapse.image = NSImage(systemSymbolName: m.isCollapsed ? "chevron.right" : "chevron.down", accessibilityDescription: "展开或收起")
         header.title.textColor = m.secondaryInk; header.detail.textColor = m.secondaryInk
         header.menuButton.contentTintColor = m.secondaryInk; header.collapse.contentTintColor = m.secondaryInk
+        let lockAction = m.locked ? "解锁位置与尺寸" : "锁定位置与尺寸"
+        let lockState = m.locked ? "已锁定" : "未锁定"
+        header.lockButton.image = NSImage(systemSymbolName: m.locked ? "lock.fill" : "lock.open", accessibilityDescription: lockState)
+        header.lockButton.contentTintColor = m.secondaryInk
+        header.lockButton.toolTip = lockAction
+        header.lockButton.setAccessibilityLabel(lockAction)
+        header.lockButton.setAccessibilityValueDescription(lockState)
         header.frame = NSRect(x: 0, y: background.bounds.height - 36, width: background.bounds.width, height: 36); header.needsLayout = true
         header.menuButton.isEnabled = !busy
         progress.frame = NSRect(x: background.bounds.width - 34, y: 10, width: 16, height: 16)
@@ -323,7 +336,7 @@ final class ShelfController: NSObject, NSWindowDelegate {
         for tile in grid.subviews where tile !== empty && tile !== emptyAdd { tile.removeFromSuperview() }
         let width = max(1, scroll.contentSize.width), cellWidth = max(78, m.iconSize + 30)
         let columns = max(1, Int((width + m.spacing) / (cellWidth + m.spacing))); columnCount = columns
-        let itemWidth = (width - Double(columns - 1) * m.spacing) / Double(columns), itemHeight = m.iconSize + 47
+        let itemWidth = (width - Double(columns - 1) * m.spacing) / Double(columns), itemHeight = m.iconSize + (m.displaysIconNames ? m.iconCaptionHeight + 13 : 12)
         let rows = max(1, Int(ceil(Double(m.items.count) / Double(columns))))
         grid.frame = NSRect(x: 0, y: 0, width: width, height: max(scroll.contentSize.height, Double(rows) * (itemHeight + m.spacing)))
         empty.stringValue = m.isDaily ? "今天还没有 Codex 任务\n新任务会自动出现在这里" : "将文件或文件夹拖到这里\n项目将从原位置移入此收纳框"
@@ -470,7 +483,16 @@ final class ShelfController: NSObject, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.7) { NSAnimationContext.runAnimationGroup({ c in c.duration = motion(0.3); label.animator().alphaValue = 0 }, completionHandler: { label.removeFromSuperview() }) }
     }
     @objc func showAppearance() { if settings == nil { settings = AppearanceController(owner: self) }; settings?.show() }
-    @objc func toggleLock() { edit { $0.locked.toggle() } }
+    @objc func toggleLock() {
+        edit { $0.locked.toggle() }
+        settings?.sync()
+    }
+    @objc func copyStyle() {
+        let targets = app.store.library.shelves.filter { $0.id != id }
+        guard !targets.isEmpty else { return }
+        let selection = ShelfStylePicker(source: model, targets: targets).selectTargets()
+        app.applyShelfStyle(from: id, to: selection)
+    }
     @objc func duplicate() {
         var copy = model; copy.id = UUID(); copy.title += " 副本"; copy.x += 30; copy.y -= 30
         // The new frame displays the same real folder; no files are copied.
@@ -485,7 +507,7 @@ final class ShelfController: NSObject, NSWindowDelegate {
     }
     func makeMenu() -> NSMenu {
         let menu = NSMenu()
-        var entries: [(String, Selector)] = [("收纳文件／文件夹／应用本体…", #selector(addFiles)), ("在访达中打开真实文件夹", #selector(openFolder)), (model.isCollapsed ? "展开收纳框" : "收起为胶囊", #selector(toggleCollapsed)), ("外观与布局…", #selector(showAppearance)), (model.locked ? "解锁位置与尺寸" : "锁定位置与尺寸", #selector(toggleLock)), ("复制视图（共用真实文件夹）", #selector(duplicate))]
+        var entries: [(String, Selector)] = [("收纳文件／文件夹／应用本体…", #selector(addFiles)), ("在访达中打开真实文件夹", #selector(openFolder)), (model.isCollapsed ? "展开收纳框" : "收起为胶囊", #selector(toggleCollapsed)), ("外观与布局…", #selector(showAppearance)), ("复制样式到…", #selector(copyStyle)), (model.locked ? "解锁位置与尺寸" : "锁定位置与尺寸", #selector(toggleLock)), ("复制视图（共用真实文件夹）", #selector(duplicate))]
         if model.items.contains(where: { $0.stored != true }) { entries.append(("将旧版入口收纳为本体…", #selector(collectLegacy))) }
         if model.isDaily { entries.append(("查看往日任务…", #selector(openDailyArchive))) }
         entries.append(("移除桌面框（保留全部文件）…", #selector(removeShelf)))
@@ -493,6 +515,7 @@ final class ShelfController: NSObject, NSWindowDelegate {
             if title == "外观与布局…" || title.hasPrefix("移除桌面框") { menu.addItem(.separator()) }
             let item = NSMenuItem(title: title, action: action, keyEquivalent: ""); item.target = self
             if action == #selector(addFiles) { item.isEnabled = !busy }
+            if action == #selector(copyStyle) { item.isEnabled = app.store.library.shelves.count > 1 }
             menu.addItem(item)
         }
         menu.addItem(.separator())

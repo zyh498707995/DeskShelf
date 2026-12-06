@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 ARCH="${1:-$(uname -m)}"
-case "$ARCH" in x86_64|arm64|universal) ;; *) echo 'Usage: scripts/build.sh [x86_64|arm64|universal]' >&2; exit 2 ;; esac
+case "$ARCH" in x86_64|arm64|universal) ;; *) echo 'Usage: build.sh [x86_64|arm64|universal]' >&2; exit 2 ;; esac
 APP="dist/DeskShelf.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" .build/module-cache
 build_arch() {
@@ -18,7 +18,7 @@ else
 fi
 cp Info.plist "$APP/Contents/Info.plist"
 if [ -f AppIcon.icns ]; then
-  cp AppIcon.icns "$APP/Contents/AppIcon.icns"
+  cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 elif [ -f AppIcon.png ]; then
   ICONSET=".build/AppIcon.iconset"
   mkdir -p "$ICONSET"
@@ -28,7 +28,7 @@ elif [ -f AppIcon.png ]; then
     sips -z "$twice" "$twice" AppIcon.png --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
   done
   iconutil -c icns "$ICONSET" -o .build/AppIcon.icns
-  cp .build/AppIcon.icns "$APP/Contents/AppIcon.icns"
+  cp .build/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 fi
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"

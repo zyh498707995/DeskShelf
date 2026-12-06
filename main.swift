@@ -101,6 +101,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if hidden { controllers[shelf.id]?.panel.orderOut(nil) }
         scheduleSave(); manager?.reload()
     }
+    func applyShelfStyle(from sourceID: UUID, to targetIDs: Set<UUID>) {
+        let changed = store.library.applyShelfStyle(from: sourceID, to: targetIDs)
+        guard !changed.isEmpty else { return }
+        for id in changed {
+            controllers[id]?.render()
+            controllers[id]?.settings?.sync()
+        }
+        scheduleSave()
+    }
     func remove(_ id: UUID) {
         controllers[id]?.close(); controllers.removeValue(forKey: id)
         store.library.shelves.removeAll { $0.id == id }; scheduleSave(); manager?.reload()
@@ -164,9 +173,29 @@ func selfTest() throws {
     var shelf = Shelf(); shelf.add([original, original, folder])
     precondition(shelf.items.count == 2, "Duplicate entries must be ignored")
     shelf.opacity = 0.37; shelf.radius = 17; shelf.title = "测试分类框"; shelf.x = -100
+    precondition(shelf.displaysIconNames && shelf.labelColor == nil)
+    shelf.showIconNames = false
+    let labelColor = ShelfLabelColor(red: 0.25, green: 0.5, blue: 0.75)
+    shelf.labelColor = labelColor
     store.library.shelves.append(shelf); try store.save()
     let restored = try Store(directory: store.directory)
+    precondition(!restored.library.shelves[0].displaysIconNames && restored.library.shelves[0].labelColor == labelColor)
     precondition(restored.library.shelves[0].opacity == 0.37 && restored.library.shelves[0].title == shelf.title)
+    var selected = Shelf()
+    selected.title = "要应用的收纳框"
+    selected.x = 22; selected.y = 34; selected.width = 250; selected.height = 220
+    selected.locked = true
+    selected.add([folder])
+    let untouched = Shelf()
+    var styleTest = Library(shelves: [shelf, selected, untouched])
+    precondition(styleTest.applyShelfStyle(from: shelf.id, to: [shelf.id, selected.id]) == [selected.id])
+    let styled = styleTest.shelves[1]
+    precondition(styled.opacity == shelf.opacity && styled.radius == shelf.radius)
+    precondition(styled.labelColor == labelColor && !styled.displaysIconNames)
+    precondition(styled.id == selected.id && styled.title == selected.title && styled.frame == selected.frame)
+    precondition(styled.locked && styled.items == selected.items)
+    precondition(styleTest.shelves[2].opacity == untouched.opacity && styleTest.shelves[2].labelColor == nil)
+    precondition(styleTest.applyShelfStyle(from: shelf.id, to: []).isEmpty)
     precondition(restored.library.shelves[0].items[0].resolvedURL().resolvingSymlinksInPath().path == original.resolvingSymlinksInPath().path)
     restored.library.shelves[0].items.removeAll(); try restored.save()
     let originalAfter = try Data(contentsOf: original)

@@ -20,6 +20,14 @@ struct ShelfItem: Codable, Equatable {
         return URL(fileURLWithPath: path)
     }
 }
+struct ShelfLabelColor: Codable, Equatable {
+    var red: Double
+    var green: Double
+    var blue: Double
+
+    var color: NSColor { NSColor(srgbRed: red, green: green, blue: blue, alpha: 1) }
+}
+
 struct Shelf: Codable {
     var id = UUID()
     var title = "我的收纳框"
@@ -34,6 +42,10 @@ struct Shelf: Codable {
     var radius: Double = 12
     var iconSize: Double = 48
     var textSize: Double = 12
+    var labelColor: ShelfLabelColor?
+    var showIconNames: Bool?
+    var displaysIconNames: Bool { showIconNames ?? true }
+    var iconCaptionHeight: Double { max(34, ceil(textSize * 2.45)) }
     var titleSize: Double?
     var headerFontSize: Double { min(20, max(10, titleSize ?? 12)) }
     var spacing: Double = 12
@@ -53,6 +65,22 @@ struct Shelf: Codable {
     var isCollapsed: Bool { collapsed ?? false }
     var color: NSColor { NSColor(srgbRed: red, green: green, blue: blue, alpha: opacity) }
     var frame: NSRect { NSRect(x: x, y: y, width: width, height: height) }
+    mutating func applyStyle(from source: Shelf) {
+        red = source.red
+        green = source.green
+        blue = source.blue
+        opacity = source.opacity
+        radius = source.radius
+        iconSize = source.iconSize
+        textSize = source.textSize
+        titleSize = source.titleSize
+        spacing = source.spacing
+        appearanceMode = source.appearanceMode
+        lightText = source.lightText
+        labelColor = source.labelColor
+        showIconNames = source.showIconNames
+    }
+
     mutating func add(_ urls: [URL]) {
         var paths = Set(items.map { $0.resolvedURL().standardizedFileURL.resolvingSymlinksInPath().path })
         for url in urls where url.isFileURL {
@@ -64,6 +92,18 @@ struct Shelf: Codable {
 struct Library: Codable {
     var version = 1
     var shelves: [Shelf] = []
+
+    mutating func applyShelfStyle(from sourceID: UUID, to targetIDs: Set<UUID>) -> [UUID] {
+        guard let source = shelves.first(where: { $0.id == sourceID }) else { return [] }
+        var changed: [UUID] = []
+        for index in shelves.indices {
+            let id = shelves[index].id
+            guard id != sourceID, targetIDs.contains(id) else { continue }
+            shelves[index].applyStyle(from: source)
+            changed.append(id)
+        }
+        return changed
+    }
 }
 final class Store {
     let directory: URL
